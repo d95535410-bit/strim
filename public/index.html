@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Эфиры</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e0e13;color:#eee;font:15px system-ui,sans-serif}
+input,button{font:inherit;border-radius:8px;border:1px solid #333;background:#1a1a22;color:#eee;padding:10px}
+button{cursor:pointer;background:#6c4cff;border:0}button.alt{background:#2a2a35}
+#login{max-width:340px;margin:15vh auto;display:flex;flex-direction:column;gap:10px;padding:20px}
+#app{display:none;height:100vh;flex-direction:column}
+#top{padding:8px 12px;background:#16161d;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#codebox{display:none;gap:8px;align-items:center}#vcode{font-weight:700;color:#8f7bff;letter-spacing:2px}
+#main{flex:1;display:flex;min-height:0}
+#stage{flex:1;background:#000;position:relative}video{width:100%;height:100%;object-fit:contain}
+#wait{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#888}
+#side{width:320px;display:flex;flex-direction:column;background:#13131a}
+#msgs{flex:1;overflow:auto;padding:10px}#msgs div{margin-bottom:6px;word-break:break-word}.sys{color:#888}.h{color:#ffb84d}
+#cf{display:flex;gap:6px;padding:8px}#cf input{flex:1}
+#users{display:none;max-height:35%;overflow:auto;padding:8px;border-bottom:1px solid #222;font-size:13px}#users div{display:flex;gap:4px;align-items:center;margin-bottom:4px}#users span{flex:1;overflow:hidden;text-overflow:ellipsis}#users button{padding:3px 8px;font-size:12px}#users .r{background:#c0392b}
+#err{color:#ff6b6b;min-height:1.2em}
+@media(max-width:700px){#main{flex-direction:column}#side{width:100%;height:40%}}
+</style></head><body>
+<div id="login"><h2>Эфиры</h2>
+<input id="name" placeholder="Ваше имя" maxlength="24">
+<input id="code" placeholder="Код">
+<button onclick="join()">Войти</button><div id="err"></div></div>
+
+<div id="app">
+ <div id="top">
+  <b id="who"></b>
+  <div id="codebox"><span>Код для зрителей:</span><span id="vcode"></span>
+   <button class="alt" onclick="send({type:'new-code'})">Новый</button></div>
+  <button id="startBtn" style="display:none" onclick="start()">Начать эфир</button>
+  <button id="stopBtn" class="alt" style="display:none" onclick="stop()">Закончить</button>
+ </div>
+ <div id="main">
+  <div id="stage"><video id="v" autoplay playsinline controls></video><div id="wait">Ожидаем эфир…</div></div>
+  <div id="side"><div id="users"></div><div id="msgs"></div>
+   <div id="cf"><input id="ct" placeholder="Сообщение" maxlength="500"><button onclick="chat()">→</button></div></div>
+ </div>
+</div>
+
+<script>
+let ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
+let ws,role,viewers={},pcs={},stream=null,q=Promise.resolve();
+const $=i=>document.getElementById(i);
+const send=m=>ws.send(JSON.stringify(m));
+
+async function join(){
+  // Загружаем ICE-настройки сервера (включая TURN, если он настроен).
+  try {
+    const response = await fetch('/ice-config', { cache: 'no-store' });
+    if (response.ok) ICE = await response.json();
+  } catch (e) {
+    console.warn('Не удалось загрузить ICE-настройки, используется STUN:', e);
+  }
+  ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host);
+  ws.onopen=()=>send({type:'join',name:$('name').value,code:$('code').value.trim()});
+  ws.onmessage=e=>{const m=JSON.parse(e.data);q=q.then(()=>onMsg(m)).catch(console.error)};
+  ws.onclose=()=>{if($('app').style.display==='flex')alert('Соединение потеряно');location.reload()};
+}
+async function onMsg(m){
+  if(m.type==='error')$('err').textContent=m.text;
+  else if(m.type==='joined'){
+    role=m.role;$('login').style.display='none';$('app').style.display='flex';
+    $('who').textContent=$('name').value+(role==='host'?' (стример)':'');
+    if(role==='host'){$('codebox').style.display='flex';$('vcode').textContent=m.viewerCode;$('startBtn').style.display='';}
+  }
+  else if(m.type==='users')renderUsers(m);
+  else if(m.type==='banned'){ws.onclose=null;document.body.textContent='Вы забанены стримером.'}
+  else if(m.type==='viewer-code')$('vcode').textContent=m.code;
+  else if(m.type==='chat')addMsg(m);
+  else if(m.type==='viewer-joined'){viewers[m.id]=1;if(stream)await call(m.id);}
+  else if(m.type==='viewer-left'){delete viewers[m.id];pcs[m.id]&&pcs[m.id].close();delete pcs[m.id];}
+  else if(m.type==='host-left'){$('v').srcObject=null;$('wait').style.display='flex';if(pcs.host){pcs.host.close();delete pcs.host}}
+  else if(m.type==='signal')await onSignal(m.from,m.data);
+}
+function addMsg(m){
+  const d=document.createElement('div');
+  if(m.system){d.className='sys';d.textContent=m.text}
+  else{const b=document.createElement('b');b.textContent=m.name+': ';if(m.host)b.className='h';d.append(b,m.text)}
+  $('msgs').append(d);$('msgs').scrollTop=1e9;
+}
+function renderUsers(m){
+  const box=$('users');box.textContent='';
+  if(!m.users.length&&!m.bans.length){box.style.display='none';return}
+  box.style.display='block';
+  const mk=(txt,cls,fn)=>{const b=document.createElement('button');b.textContent=txt;if(cls)b.className=cls;b.onclick=fn;return b};
+  const t=document.createElement('b');t.textContent='Зрители';box.append(t);
+  m.users.forEach(u=>{
+    const d=document.createElement('div'),n=document.createElement('span');
+    n.textContent=u.name+(u.muted?' 🔇':'');d.append(n,
+      mk(u.muted?'Размутить':'Мут','alt',()=>send({type:'mod',action:u.muted?'unmute':'mute',id:u.id})),
+      mk('Бан','r',()=>confirm('Забанить '+u.name+'?')&&send({type:'mod',action:'ban',id:u.id})));
+    box.append(d)});
+  if(m.bans.length){const b=document.createElement('b');b.textContent='Бан-лист';box.append(b);
+    m.bans.forEach(x=>{const d=document.createElement('div'),n=document.createElement('span');n.textContent=x.name;
+      d.append(n,mk('Разбанить','alt',()=>send({type:'mod',action:'unban',key:x.key})));box.append(d)})}
+}
+function chat(){const t=$('ct').value.trim();if(t){send({type:'chat',text:t});$('ct').value=''}}
+$('ct')&&$('ct').addEventListener('keydown',e=>e.key==='Enter'&&chat());
+
+// ---- стример ----
+async function start(){
+  try{
+    const scr=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+    let mic=null;try{mic=await navigator.mediaDevices.getUserMedia({audio:true})}catch{}
+    const ac=new AudioContext(),dest=ac.createMediaStreamDestination();
+    [scr,mic].forEach(s=>{if(s&&s.getAudioTracks().length)ac.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(dest)});
+    stream=new MediaStream([...scr.getVideoTracks(),...dest.stream.getAudioTracks()]);
+    scr.getVideoTracks()[0].onended=stop;
+    $('v').srcObject=stream;$('v').muted=true;$('wait').style.display='none';
+    $('startBtn').style.display='none';$('stopBtn').style.display='';
+    for(const id in viewers)await call(id);
+  }catch(e){alert('Не удалось начать: '+e.message)}
+}
+function stop(){
+  if(!stream)return;stream.getTracks().forEach(t=>t.stop());stream=null;
+  Object.values(pcs).forEach(p=>p.close());pcs={};
+  $('v').srcObject=null;$('wait').style.display='flex';
+  $('startBtn').style.display='';$('stopBtn').style.display='none';
+}
+async function call(id){
+  const pc=new RTCPeerConnection(ICE);pcs[id]=pc;
+  stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+  pc.onicecandidate=e=>e.candidate&&send({type:'signal',to:id,data:{ice:e.candidate}});
+  await pc.setLocalDescription(await pc.createOffer());
+  send({type:'signal',to:id,data:{sdp:pc.localDescription}});
+}
+
+// ---- сигналинг (обе стороны) ----
+async function onSignal(from,d){
+  let pc=pcs[role==='host'?from:'host'];
+  if(d.sdp&&d.sdp.type==='offer'){ // зритель получает предложение
+    if(pcs.host)pcs.host.close();
+    pc=pcs.host=new RTCPeerConnection(ICE);
+    pc.onicecandidate=e=>e.candidate&&send({type:'signal',to:from,data:{ice:e.candidate}});
+    pc.ontrack=e=>{$('v').srcObject=e.streams[0];$('v').muted=false;$('wait').style.display='none';$('v').play().catch(()=>{})};
+    await pc.setRemoteDescription(d.sdp);
+    await pc.setLocalDescription(await pc.createAnswer());
+    send({type:'signal',to:from,data:{sdp:pc.localDescription}});
+  }else if(d.sdp&&pc)await pc.setRemoteDescription(d.sdp);
+  else if(d.ice&&pc)await pc.addIceCandidate(d.ice).catch(()=>{});
+}
+</script></body></html>

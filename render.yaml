@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: stream-site
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      # Set HOST_CODE manually in the hosting dashboard for a stable private streamer code.
