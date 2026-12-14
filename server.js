@@ -10,6 +10,15 @@ const { WebSocketServer } = require('ws');
 const HOST_CODE = process.env.HOST_CODE || 'STREAM-HOST-7K2Q';
 const PORT = process.env.PORT || 3000;
 
+// ICE-настройки для WebRTC
+const ICE_CONFIG = {
+    iceServers: [
+        {
+            urls: 'stun:stun.l.google.com:19302'
+        }
+    ]
+};
+
 const rnd = () => crypto.randomBytes(3).toString('hex').toUpperCase();
 
 let viewerCode = rnd();
@@ -26,6 +35,12 @@ app.get('/', (req, res) => {
     }
 
     res.sendFile(indexFile);
+});
+
+// ICE-конфигурация для стрима
+app.get('/ice-config', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(ICE_CONFIG);
 });
 
 // Проверка сервера
@@ -321,5 +336,6 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log('Главная страница:', indexFile);
     console.log('Файл существует:', fs.existsSync(indexFile));
     console.log('Код стримера:', HOST_CODE);
+    console.log('ICE-конфигурация: STUN');
     console.log('================================');
 });
